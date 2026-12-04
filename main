@@ -270,7 +270,7 @@ local titleLabel = create("TextLabel", {
 	Position = UDim2.new(0, 14, 0, 0),
 	Size = UDim2.new(1, -84, 1, 0),
 	Font = Enum.Font.GothamBold,
-	Text = "🗡 ZENX | BACKSTAB V1",
+	Text = "🗡 ZENX | BACKSTAB V1.1",
 	TextSize = 14,
 	TextColor3 = Color3.new(1, 1, 1),
 	TextXAlignment = Enum.TextXAlignment.Left,
@@ -571,12 +571,27 @@ local taggedPlayer = nil
 local isBackstabLocked = false
 local tagMarker = nil
 local statusLabel = nil
+local targetCharConn = nil
+
+local function disconnectTargetChar()
+	if targetCharConn then
+		pcall(function() targetCharConn:Disconnect() end)
+		targetCharConn = nil
+	end
+end
 
 local function destroyTagMarker()
 	if tagMarker then
 		pcall(function() tagMarker:Destroy() end)
 		tagMarker = nil
 	end
+end
+
+local function clearTaggedState()
+	disconnectTargetChar()
+	taggedPlayer = nil
+	isBackstabLocked = false
+	destroyTagMarker()
 end
 
 local function updateStatus()
@@ -648,8 +663,15 @@ end
 local function tagNearestPlayer()
 	local plr = findNearestPlayer()
 	if plr and plr.Character then
+		disconnectTargetChar()
 		taggedPlayer = plr
 		createTagMarker(plr.Character)
+		targetCharConn = plr.CharacterRemoving:Connect(function()
+			if plr == taggedPlayer then
+				clearTaggedState()
+				updateStatus()
+			end
+		end)
 		updateStatus()
 		return true
 	end
@@ -670,9 +692,7 @@ end
 local function snapBehindTagged(instant)
 	if not Config.Enabled then return false end
 	if not isValidPlayerTarget(taggedPlayer) then
-		taggedPlayer = nil
-		isBackstabLocked = false
-		destroyTagMarker()
+		clearTaggedState()
 		updateStatus()
 		return false
 	end
@@ -750,7 +770,7 @@ end
 
 local hookedButtons = {}
 local function hookGuiButton(obj)
-	if not (obj:IsA("GuiButton") and not hookedButtons[obj]) then return end
+	if not (obj and obj:IsA("GuiButton") and not hookedButtons[obj]) then return end
 	local anc = obj:FindFirstAncestorWhichIsA("ScreenGui")
 	if anc and (anc.Name == "ZenxBackstabGui" or anc.Name == "ZenxBackstabFloat") then
 		return
@@ -777,8 +797,9 @@ if pg then
 	end
 	track(pg.DescendantAdded:Connect(function(desc)
 		if isCleanedUp then return end
-		hookGuiButton(desc)
-		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+		if desc:IsA("GuiButton") then
+			hookGuiButton(desc)
+		elseif desc:IsA("TextLabel") then
 			local parentBtn = desc:FindFirstAncestorWhichIsA("GuiButton")
 			if parentBtn then
 				hookGuiButton(parentBtn)
@@ -806,17 +827,14 @@ track(RunService.RenderStepped:Connect(function()
 			updateStatus()
 		end
 	elseif taggedPlayer and not isValidPlayerTarget(taggedPlayer) then
-		taggedPlayer = nil
-		destroyTagMarker()
+		clearTaggedState()
 		updateStatus()
 	end
 end))
 
 track(Players.PlayerRemoving:Connect(function(plr)
 	if plr == taggedPlayer then
-		taggedPlayer = nil
-		isBackstabLocked = false
-		destroyTagMarker()
+		clearTaggedState()
 		updateStatus()
 	end
 end))
@@ -825,9 +843,7 @@ local function cleanupScript()
 	if isCleanedUp then return end
 	isCleanedUp = true
 	Config.Enabled = false
-	isBackstabLocked = false
-	taggedPlayer = nil
-	destroyTagMarker()
+	clearTaggedState()
 	for _, c in ipairs(connections) do
 		pcall(function() c:Disconnect() end)
 	end
