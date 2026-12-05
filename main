@@ -186,8 +186,8 @@ local Config = {
 	Enabled = true,
 	BackDistance = 3.5,
 	LockKey = Enum.KeyCode.Q,
+	AimTagKey = Enum.KeyCode.L,
 	MenuKey = Enum.KeyCode.Z,
-	KeepBehind = true,
 }
 
 local MainGui = create("ScreenGui", {
@@ -218,7 +218,7 @@ local Main = create("Frame", {
 	Parent = MainGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.new(0.5, 0, 0.5, 0),
-	Size = UDim2.new(0, 400, 0, 310),
+	Size = UDim2.new(0, 400, 0, 290),
 	BackgroundColor3 = Theme.Background,
 	BackgroundTransparency = 0.08,
 }, { corner(14) })
@@ -230,7 +230,7 @@ local function updateScale()
 	local cam = Workspace.CurrentCamera
 	if cam then
 		local vs = cam.ViewportSize
-		Scale.Scale = math.clamp(math.min(vs.X / 450, vs.Y / 360), 0.55, 1)
+		Scale.Scale = math.clamp(math.min(vs.X / 450, vs.Y / 340), 0.55, 1)
 	end
 end
 updateScale()
@@ -270,7 +270,7 @@ local titleLabel = create("TextLabel", {
 	Position = UDim2.new(0, 14, 0, 0),
 	Size = UDim2.new(1, -84, 1, 0),
 	Font = Enum.Font.GothamBold,
-	Text = "🗡 ZENX | BACKSTAB V1.1",
+	Text = "🗡 ZENX | BACKSTAB V1.2",
 	TextSize = 14,
 	TextColor3 = Color3.new(1, 1, 1),
 	TextXAlignment = Enum.TextXAlignment.Left,
@@ -568,7 +568,7 @@ local function getHRP(model)
 end
 
 local taggedPlayer = nil
-local isBackstabLocked = false
+local isAimTagHolding = false
 local tagMarker = nil
 local statusLabel = nil
 local targetCharConn = nil
@@ -590,19 +590,19 @@ end
 local function clearTaggedState()
 	disconnectTargetChar()
 	taggedPlayer = nil
-	isBackstabLocked = false
 	destroyTagMarker()
 end
 
 local function updateStatus()
 	if not statusLabel then return end
 	if taggedPlayer and taggedPlayer.Parent then
-		local stateStr = isBackstabLocked and ("LOCK SAU LƯNG (" .. Config.LockKey.Name .. " TẮT)") or ("ĐÃ TAG -> " .. Config.LockKey.Name .. " LOCK")
-		statusLabel.Text = "Tag: " .. taggedPlayer.DisplayName .. " | " .. stateStr
-		statusLabel.TextColor3 = isBackstabLocked and Theme.Good or Theme.Accent
+		local aimHint = isAimTagHolding and (" | Đang giữ " .. Config.AimTagKey.Name .. " + trỏ chuột") or ""
+		statusLabel.Text = "Tag: " .. taggedPlayer.DisplayName .. " -> Nhấn " .. Config.LockKey.Name .. " để lướt 1 lần" .. aimHint
+		statusLabel.TextColor3 = Theme.Good
 	else
-		statusLabel.Text = "Tag: Chưa có (Bấm Tag để chọn người gần nhất)"
-		statusLabel.TextColor3 = Theme.Text
+		local aimHint = isAimTagHolding and (" (Giữ " .. Config.AimTagKey.Name .. " + trỏ chuột vào người)") or ""
+		statusLabel.Text = "Tag: Chưa có" .. aimHint
+		statusLabel.TextColor3 = isAimTagHolding and Theme.Accent or Theme.Text
 	end
 end
 
@@ -641,41 +641,68 @@ local function isValidPlayerTarget(plr)
 	return root ~= nil
 end
 
-local function findNearestPlayer()
-	local myChar = LocalPlayer.Character
-	local myRoot = getHRP(myChar)
-	if not myRoot then return nil end
+local function setTaggedPlayer(plr)
+	if not isValidPlayerTarget(plr) then return false end
+	if taggedPlayer == plr and tagMarker and tagMarker.Adornee == getHRP(plr.Character) then
+		return true
+	end
+	disconnectTargetChar()
+	taggedPlayer = plr
+	createTagMarker(plr.Character)
+	targetCharConn = plr.CharacterRemoving:Connect(function()
+		if plr == taggedPlayer then
+			clearTaggedState()
+			updateStatus()
+		end
+	end)
+	updateStatus()
+	return true
+end
 
-	local bestPlr, bestDist = nil, math.huge
+local mouseRay = RaycastParams.new()
+mouseRay.FilterType = Enum.RaycastFilterType.Exclude
+mouseRay.IgnoreWater = true
+
+local function getPlayerUnderMouse()
+	local cam = Workspace.CurrentCamera
+	if not cam then return nil end
+
+	local mouseLoc = UserInputService:GetMouseLocation()
+	local ray = cam:ViewportPointToRay(mouseLoc.X, mouseLoc.Y)
+	local ignore = { MainGui, FloatGui }
+	if LocalPlayer.Character then
+		table.insert(ignore, LocalPlayer.Character)
+	end
+	mouseRay.FilterDescendantsInstances = ignore
+
+	local hit = Workspace:Raycast(ray.Origin, ray.Direction * 2500, mouseRay)
+	if hit and hit.Instance then
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= LocalPlayer and plr.Character and hit.Instance:IsDescendantOf(plr.Character) then
+				if isValidPlayerTarget(plr) then
+					return plr
+				end
+			end
+		end
+	end
+
+	local bestPlr, bestScreenDist = nil, 95
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if isValidPlayerTarget(plr) then
 			local root = getHRP(plr.Character)
-			local d = (root.Position - myRoot.Position).Magnitude
-			if d < bestDist then
-				bestDist = d
-				bestPlr = plr
+			local head = plr.Character:FindFirstChild("Head")
+			local pt = head and head.Position or root.Position
+			local sp, onScreen = cam:WorldToViewportPoint(pt)
+			if onScreen and sp.Z > 0 then
+				local d = (Vector2.new(sp.X, sp.Y) - mouseLoc).Magnitude
+				if d < bestScreenDist then
+					bestScreenDist = d
+					bestPlr = plr
+				end
 			end
 		end
 	end
 	return bestPlr
-end
-
-local function tagNearestPlayer()
-	local plr = findNearestPlayer()
-	if plr and plr.Character then
-		disconnectTargetChar()
-		taggedPlayer = plr
-		createTagMarker(plr.Character)
-		targetCharConn = plr.CharacterRemoving:Connect(function()
-			if plr == taggedPlayer then
-				clearTaggedState()
-				updateStatus()
-			end
-		end)
-		updateStatus()
-		return true
-	end
-	return false
 end
 
 local function getBackCFrame(targetRoot)
@@ -689,7 +716,7 @@ local function getBackCFrame(targetRoot)
 	return CFrame.lookAt(backPos, Vector3.new(targetRoot.Position.X, backPos.Y, targetRoot.Position.Z))
 end
 
-local function snapBehindTagged(instant)
+local function backstabOnce()
 	if not Config.Enabled then return false end
 	if not isValidPlayerTarget(taggedPlayer) then
 		clearTaggedState()
@@ -702,16 +729,8 @@ local function snapBehindTagged(instant)
 	local targetRoot = getHRP(taggedPlayer.Character)
 	if not (myRoot and targetRoot) then return false end
 
-	if tagMarker and tagMarker.Adornee ~= targetRoot then
-		tagMarker.Adornee = targetRoot
-	end
-
 	local goalCF = getBackCFrame(targetRoot)
-	if instant then
-		myRoot.CFrame = goalCF
-	else
-		myRoot.CFrame = myRoot.CFrame:Lerp(goalCF, 0.65)
-	end
+	myRoot.CFrame = goalCF
 	myRoot.AssemblyLinearVelocity = Vector3.zero
 	myRoot.AssemblyAngularVelocity = Vector3.zero
 
@@ -723,26 +742,9 @@ local function snapBehindTagged(instant)
 			cam.CFrame = CFrame.lookAt(camPos, aimPos)
 		end
 	end
+
+	updateStatus()
 	return true
-end
-
-local function toggleBackstabLock()
-	if not Config.Enabled then return end
-	if isBackstabLocked then
-		isBackstabLocked = false
-		updateStatus()
-		return
-	end
-
-	if not isValidPlayerTarget(taggedPlayer) then
-		tagNearestPlayer()
-	end
-
-	if isValidPlayerTarget(taggedPlayer) then
-		isBackstabLocked = true
-		snapBehindTagged(true)
-		updateStatus()
-	end
 end
 
 local function isTagPrompt(inst)
@@ -777,16 +779,15 @@ local function hookGuiButton(obj)
 	end
 	if isTagPrompt(obj) then
 		hookedButtons[obj] = true
-		track(obj.Activated:Connect(function()
-			if not isCleanedUp and Config.Enabled then
-				tagNearestPlayer()
+		local function onTagClick()
+			if isCleanedUp or not Config.Enabled then return end
+			local hovered = getPlayerUnderMouse()
+			if hovered then
+				setTaggedPlayer(hovered)
 			end
-		end))
-		track(obj.MouseButton1Down:Connect(function()
-			if not isCleanedUp and Config.Enabled then
-				tagNearestPlayer()
-			end
-		end))
+		end
+		track(obj.Activated:Connect(onTagClick))
+		track(obj.MouseButton1Down:Connect(onTagClick))
 	end
 end
 
@@ -813,20 +814,39 @@ track(UserInputService.InputBegan:Connect(function(input, gp)
 	if input.UserInputType == Enum.UserInputType.Keyboard then
 		if input.KeyCode == Config.MenuKey and not gp then
 			setMenuVisible(not menuVisible)
+		elseif input.KeyCode == Config.AimTagKey then
+			isAimTagHolding = true
+			if Config.Enabled then
+				local hovered = getPlayerUnderMouse()
+				if hovered then
+					setTaggedPlayer(hovered)
+				else
+					updateStatus()
+				end
+			end
 		elseif input.KeyCode == Config.LockKey then
-			toggleBackstabLock()
+			backstabOnce()
 		end
+	end
+end))
+
+track(UserInputService.InputEnded:Connect(function(input)
+	if isCleanedUp then return end
+	if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Config.AimTagKey then
+		isAimTagHolding = false
+		updateStatus()
 	end
 end))
 
 track(RunService.RenderStepped:Connect(function()
 	if isCleanedUp or not Config.Enabled then return end
-	if isBackstabLocked then
-		if not snapBehindTagged(Config.KeepBehind) then
-			isBackstabLocked = false
-			updateStatus()
+	if isAimTagHolding then
+		local hovered = getPlayerUnderMouse()
+		if hovered then
+			setTaggedPlayer(hovered)
 		end
-	elseif taggedPlayer and not isValidPlayerTarget(taggedPlayer) then
+	end
+	if taggedPlayer and not isValidPlayerTarget(taggedPlayer) then
 		clearTaggedState()
 		updateStatus()
 	end
@@ -843,6 +863,7 @@ local function cleanupScript()
 	if isCleanedUp then return end
 	isCleanedUp = true
 	Config.Enabled = false
+	isAimTagHolding = false
 	clearTaggedState()
 	for _, c in ipairs(connections) do
 		pcall(function() c:Disconnect() end)
@@ -861,20 +882,21 @@ env.ZenxBackstabCleanup = cleanupScript
 addToggle("Bật Backstab", true, function(v)
 	Config.Enabled = v
 	if not v then
-		isBackstabLocked = false
+		isAimTagHolding = false
 	end
 	updateStatus()
-end)
-
-addToggle("Bám Theo Sau Lưng Khi Đang Lock", true, function(v)
-	Config.KeepBehind = v
 end)
 
 addSlider("Khoảng Cách Sau Lưng", 1.5, 8, 3.5, "m", function(v)
 	Config.BackDistance = v
 end)
 
-addKeybind("Phím Lock Ra Sau Lưng", Enum.KeyCode.Q, function(keyCode)
+addKeybind("Phím Giữ + Trỏ Chuột Để Tag", Enum.KeyCode.L, function(keyCode)
+	Config.AimTagKey = keyCode
+	updateStatus()
+end)
+
+addKeybind("Phím Lock 1 Lần Rồi Tắt", Enum.KeyCode.Q, function(keyCode)
 	Config.LockKey = keyCode
 	updateStatus()
 end)
@@ -892,7 +914,7 @@ statusLabel = create("TextLabel", {
 	Position = UDim2.new(0, 12, 0, 0),
 	Size = UDim2.new(1, -24, 1, 0),
 	Font = Enum.Font.GothamBold,
-	Text = "Tag: Chưa có (Bấm Tag để chọn người gần nhất)",
+	Text = "Tag: Chưa có",
 	TextSize = 11,
 	TextColor3 = Theme.Text,
 	TextXAlignment = Enum.TextXAlignment.Left,
